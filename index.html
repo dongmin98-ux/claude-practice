@@ -305,6 +305,19 @@ textarea {
 .cards .empty { border: 0; box-shadow: 0 0 0 1px var(--hairline-strong); }
 ul .empty { border: 0; border-bottom: 1px solid var(--hairline-strong); }
 
+/* ── SYNC BANNER — 서버 통신 실패 시에만 노출 ───────────── */
+.sync {
+  display: none;
+  margin-top: var(--md);
+  padding: var(--sm) var(--md);
+  font-size: 13px; font-weight: 300; line-height: 1.5;
+  color: #ff9c93;
+  background: rgba(226, 39, 24, .08);
+  border: 1px solid var(--m-red);
+  overflow-wrap: anywhere;
+}
+.sync.show { display: block; }
+
 /* ── TABLET / SMALL DESKTOP — < 1024px ──────────────────── */
 @media (max-width: 1023px) {
   .wrap { padding: 0 var(--lg); }
@@ -377,6 +390,8 @@ ul .empty { border: 0; border-bottom: 1px solid var(--hairline-strong); }
 <div class="m-stripe"></div>
 
 <div class="wrap">
+
+  <div class="sync" id="sync" role="alert"></div>
 
   <header class="hero">
     <div id="today"></div>
@@ -497,42 +512,53 @@ ul .empty { border: 0; border-bottom: 1px solid var(--hairline-strong); }
 
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 /* ═════════════════════════════════════════════
-   1. 저장 계층 (localStorage)
-   'wl.' 접두사 유지 — 기존 wl.memo / wl.todos 그대로 재사용
-   ※ 이전 버전의 wl.stocks 는 읽지도 쓰지도 않으므로 데이터가 보존됨
+   1. 저장 계층 (Supabase)
+   테이블: cars / dealers / visits / services / todos / memo
+   - id 는 클라이언트 uid() 문자열을 그대로 PK 로 사용한다.
+   - 값은 입력 문자열 그대로 저장한다(숫자 파싱은 화면단 num()/fmt() 담당).
+   - 로그인이 없으므로 anon 키 + RLS 전체 허용 정책으로 접근한다.
    ═════════════════════════════════════════════ */
-const KEY = {
-  cars:     'wl.cars',
-  dealers:  'wl.dealers',
-  visits:   'wl.visits',
-  services: 'wl.services',
-  memo:     'wl.memo',
-  todos:    'wl.todos'
-};
+const SUPABASE_URL = 'https://sksfmhayqxsiogorohcz.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_ST60Znn-BMGN9DySOpRORw_oZFr8LIi';
 
-function load(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw === null ? fallback : JSON.parse(raw);
-  } catch (e) {
-    return fallback;              // 저장소 손상 시 기본값으로 복구
-  }
+const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+let cars     = [];
+let dealers  = [];
+let visits   = [];
+let services = [];
+let todos    = [];
+
+/* 최초 로딩이 끝나기 전의 입력은 무시한다.
+   (boot() 이 배열을 통째로 덮어쓰므로 그 전에 추가하면 유실됨) */
+let ready = false;
+
+/* ── 통신 실패 배너 ── */
+function showError(msg) {
+  const el = $('sync');
+  el.textContent = msg;
+  el.classList.add('show');
 }
-function save(key, value) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch (e) {
-    alert('저장에 실패했습니다. 브라우저 저장 공간을 확인해주세요.');
-  }
+function clearError() {
+  $('sync').classList.remove('show');
 }
 
-let cars     = load(KEY.cars, []);
-let dealers  = load(KEY.dealers, []);
-let visits   = load(KEY.visits, []);
-let services = load(KEY.services, []);
-let todos    = load(KEY.todos, []);
+/* 낙관적 갱신: 화면을 먼저 바꾸고 서버에 반영한다.
+   실패하면 revert() 로 화면을 되돌리고 사유를 배너에 띄운다. */
+async function tx(query, revert, label) {
+  const { error } = await query;
+  if (error) {
+    revert();
+    renderAll();
+    showError(`${label} 저장에 실패했습니다 — ${error.message}`);
+    return false;
+  }
+  clearError();
+  return true;
+}
 
 /* ── 공통 유틸 ── */
 const $ = id => document.getElementById(id);
@@ -616,6 +642,7 @@ function renderCars() {
 }
 
 function addCar() {
+  if (!ready) return;                                         // 로딩 중 입력 무시
   const nameEl = $('carName');
   const name = nameEl.value.trim();
   if (!name) { nameEl.focus(); return; }                      // 빈 입력 무시
@@ -625,7 +652,7 @@ function addCar() {
     nameEl.select();
     return;
   }
-  cars.push({
+  const car = {
     id: uid(), name,
     fuel:  $('carFuel').value,
     eff:   $('carEff').value.trim(),
@@ -633,9 +660,12 @@ function addCar() {
     power: $('carPower').value.trim(),
     price: $('carPrice').value.trim(),
     note:  $('carNote').value.trim()
-  });
-  save(KEY.cars, cars);
+  };
+  cars.push(car);
   renderCars();
+  tx(db.from('cars').insert(car),
+     () => { cars = cars.filter(c => c.id !== car.id); }, '관심 자동차');
+
   ['carName','carEff','carZero','carPower','carPrice','carNote'].forEach(id => $(id).value = '');
   nameEl.focus();
 }
@@ -646,10 +676,14 @@ $('carAdd').addEventListener('click', addCar);
 
 $('carList').addEventListener('click', e => {
   const btn = e.target.closest('.del');
-  if (!btn) return;
-  cars = cars.filter(c => c.id !== btn.dataset.id);
-  save(KEY.cars, cars);
+  if (!btn || !ready) return;
+  const id  = btn.dataset.id;
+  const i   = cars.findIndex(c => c.id === id);
+  if (i < 0) return;
+  const [removed] = cars.splice(i, 1);
   renderCars();
+  tx(db.from('cars').delete().eq('id', id),
+     () => { cars.splice(i, 0, removed); }, '관심 자동차 삭제');
 });
 
 /* ═════════════════════════════════════════════
@@ -677,18 +711,22 @@ function renderDealers() {
 }
 
 function addDealer() {
+  if (!ready) return;
   const nameEl = $('dlName');
   const name = nameEl.value.trim();
   if (!name) { nameEl.focus(); return; }
 
-  dealers.push({
+  const dealer = {
     id: uid(), name,
     kind: $('dlKind').value,
     addr: $('dlAddr').value.trim(),
     tel:  $('dlTel').value.trim()
-  });
-  save(KEY.dealers, dealers);
+  };
+  dealers.push(dealer);
   renderDealers();
+  tx(db.from('dealers').insert(dealer),
+     () => { dealers = dealers.filter(d => d.id !== dealer.id); }, '지점');
+
   ['dlName','dlAddr','dlTel'].forEach(id => $(id).value = '');
   nameEl.focus();
 }
@@ -699,10 +737,14 @@ $('dlAdd').addEventListener('click', addDealer);
 
 $('dlList').addEventListener('click', e => {
   const btn = e.target.closest('.del');
-  if (!btn) return;
-  dealers = dealers.filter(d => d.id !== btn.dataset.id);
-  save(KEY.dealers, dealers);
+  if (!btn || !ready) return;
+  const id = btn.dataset.id;
+  const i  = dealers.findIndex(d => d.id === id);
+  if (i < 0) return;
+  const [removed] = dealers.splice(i, 1);
   renderDealers();
+  tx(db.from('dealers').delete().eq('id', id),
+     () => { dealers.splice(i, 0, removed); }, '지점 삭제');
 });
 
 /* ═════════════════════════════════════════════
@@ -740,17 +782,21 @@ function renderVisits() {
 }
 
 function addVisit() {
+  if (!ready) return;
   const titleEl = $('vsTitle');
   const title = titleEl.value.trim();
   if (!title) { titleEl.focus(); return; }
 
-  visits.push({
+  const visit = {
     id: uid(), title,
     date: $('vsDate').value,
     note: $('vsNote').value.trim()
-  });
-  save(KEY.visits, visits);
+  };
+  visits.push(visit);
   renderVisits();
+  tx(db.from('visits').insert(visit),
+     () => { visits = visits.filter(v => v.id !== visit.id); }, '시승 일정');
+
   ['vsTitle','vsDate','vsNote'].forEach(id => $(id).value = '');
   titleEl.focus();
 }
@@ -761,10 +807,14 @@ $('vsAdd').addEventListener('click', addVisit);
 
 $('vsList').addEventListener('click', e => {
   const btn = e.target.closest('.del');
-  if (!btn) return;
-  visits = visits.filter(v => v.id !== btn.dataset.id);
-  save(KEY.visits, visits);
+  if (!btn || !ready) return;
+  const id = btn.dataset.id;
+  const i  = visits.findIndex(v => v.id === id);
+  if (i < 0) return;
+  const [removed] = visits.splice(i, 1);
   renderVisits();
+  tx(db.from('visits').delete().eq('id', id),
+     () => { visits.splice(i, 0, removed); }, '시승 일정 삭제');
 });
 
 /* ═════════════════════════════════════════════
@@ -799,18 +849,22 @@ function renderServices() {
 }
 
 function addService() {
+  if (!ready) return;
   const itemEl = $('svItem');
   const item = itemEl.value.trim();
   if (!item) { itemEl.focus(); return; }
 
-  services.push({
+  const rec = {
     id: uid(), item,
     date: $('svDate').value,
     odo:  $('svOdo').value.trim(),
     cost: $('svCost').value.trim()
-  });
-  save(KEY.services, services);
+  };
+  services.push(rec);
   renderServices();
+  tx(db.from('services').insert(rec),
+     () => { services = services.filter(r => r.id !== rec.id); }, '정비 기록');
+
   ['svItem','svDate','svOdo','svCost'].forEach(id => $(id).value = '');
   itemEl.focus();
 }
@@ -821,23 +875,39 @@ $('svAdd').addEventListener('click', addService);
 
 $('svList').addEventListener('click', e => {
   const btn = e.target.closest('.del');
-  if (!btn) return;
-  services = services.filter(r => r.id !== btn.dataset.id);
-  save(KEY.services, services);
+  if (!btn || !ready) return;
+  const id = btn.dataset.id;
+  const i  = services.findIndex(r => r.id === id);
+  if (i < 0) return;
+  const [removed] = services.splice(i, 1);
   renderServices();
+  tx(db.from('services').delete().eq('id', id),
+     () => { services.splice(i, 0, removed); }, '정비 기록 삭제');
 });
 
 /* ═════════════════════════════════════════════
    7. 메모 — 입력이 멈추면 자동 저장
    ═════════════════════════════════════════════ */
 const memoEl = $('memo');
-memoEl.value = load(KEY.memo, '');
+memoEl.value = '';                                  // 실제 값은 boot() 에서 채운다
 
 let memoTimer = null;
 memoEl.addEventListener('input', () => {
+  if (!ready) return;
   clearTimeout(memoTimer);
-  memoTimer = setTimeout(() => {
-    save(KEY.memo, memoEl.value);
+  $('memoSaved').textContent = '저장 중…';
+  memoTimer = setTimeout(async () => {
+    const { error } = await db.from('memo').upsert({
+      id: 'default',
+      content: memoEl.value,
+      updated_at: new Date().toISOString()
+    });
+    if (error) {
+      $('memoSaved').textContent = '저장 실패';
+      showError(`메모 저장에 실패했습니다 — ${error.message}`);
+      return;
+    }
+    clearError();
     const t = new Date();
     $('memoSaved').textContent = '저장됨 ' +
       String(t.getHours()).padStart(2, '0') + ':' +
@@ -867,13 +937,17 @@ function renderTodos() {
 }
 
 function addTodo() {
+  if (!ready) return;
   const el = $('todoText');
   const text = el.value.trim();
   if (!text) { el.focus(); return; }
 
-  todos.push({ id: uid(), text, done: false });
-  save(KEY.todos, todos);
+  const todo = { id: uid(), text, done: false };
+  todos.push(todo);
   renderTodos();
+  tx(db.from('todos').insert(todo),
+     () => { todos = todos.filter(t => t.id !== todo.id); }, '체크리스트');
+
   el.value = '';
   el.focus();
 }
@@ -882,26 +956,79 @@ $('todoAdd').addEventListener('click', addTodo);
 $('todoText').addEventListener('keydown', e => { if (e.key === 'Enter') addTodo(); });
 
 $('todoList').addEventListener('click', e => {
+  if (!ready) return;
   const box = e.target.closest('input[type="checkbox"]');
   if (box) {                                                   // 체크 / 해제
     const t = todos.find(t => t.id === box.dataset.id);
-    if (t) { t.done = box.checked; save(KEY.todos, todos); renderTodos(); }
+    if (t) {
+      t.done = box.checked;
+      renderTodos();
+      tx(db.from('todos').update({ done: t.done }).eq('id', t.id),
+         () => { t.done = !t.done; }, '체크리스트');
+    }
     return;
   }
   const btn = e.target.closest('.del');
   if (btn) {                                                   // 삭제
-    todos = todos.filter(t => t.id !== btn.dataset.id);
-    save(KEY.todos, todos);
+    const id = btn.dataset.id;
+    const i  = todos.findIndex(t => t.id === id);
+    if (i < 0) return;
+    const [removed] = todos.splice(i, 1);
     renderTodos();
+    tx(db.from('todos').delete().eq('id', id),
+       () => { todos.splice(i, 0, removed); }, '체크리스트 삭제');
   }
 });
 
-/* ── 초기 렌더 ── */
-renderCars();
-renderDealers();
-renderVisits();
-renderServices();
-renderTodos();
+/* ═════════════════════════════════════════════
+   9. 초기 로딩 — Supabase 에서 전체를 읽어온다
+   ═════════════════════════════════════════════ */
+function renderAll() {
+  renderCars();
+  renderDealers();
+  renderVisits();
+  renderServices();
+  renderTodos();
+}
+
+function renderLoading() {
+  $('carList').innerHTML = '<div class="empty" style="grid-column:1/-1">불러오는 중…</div>';
+  ['dlList','vsList','svList','todoList'].forEach(id =>
+    $(id).innerHTML = '<div class="empty">불러오는 중…</div>');
+}
+
+async function boot() {
+  renderLoading();
+
+  const [c, d, v, s, t, m] = await Promise.all([
+    db.from('cars').select('*').order('created_at'),
+    db.from('dealers').select('*').order('created_at'),
+    db.from('visits').select('*').order('created_at'),
+    db.from('services').select('*').order('created_at'),
+    db.from('todos').select('*').order('created_at'),
+    db.from('memo').select('content').eq('id', 'default').maybeSingle()
+  ]);
+
+  const failed = [c, d, v, s, t, m].find(r => r.error);
+  if (failed) {
+    showError(`데이터를 불러오지 못했습니다 — ${failed.error.message} · 새로고침해 주세요.`);
+    renderAll();                                    // 빈 상태로 표시 (쓰기는 잠긴 채 유지)
+    return;
+  }
+
+  cars     = c.data || [];
+  dealers  = d.data || [];
+  visits   = v.data || [];
+  services = s.data || [];
+  todos    = t.data || [];
+  memoEl.value = m.data ? m.data.content : '';
+
+  ready = true;
+  clearError();
+  renderAll();
+}
+
+boot();
 </script>
 </body>
 </html>

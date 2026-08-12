@@ -11,9 +11,9 @@ Claude Code로 만든 실습 산출물 모음입니다. **관심 자동차 대�
 
 ---
 
-## 1. GARAGE DESK — `dashboard.html`
+## 1. GARAGE DESK — `index.html`
 
-관심 있는 차의 스펙·지점·일정·정비 기록을 한 화면에서 관리하는 개인용 대시보드입니다. `dashboard.html`을 브라우저로 열면 바로 동작합니다. **빌드·서버·설치 불필요.**
+관심 있는 차의 스펙·지점·일정·정비 기록을 한 화면에서 관리하는 개인용 대시보드입니다. `index.html`을 브라우저로 열면 바로 동작합니다. **빌드·설치 불필요** (데이터는 Supabase에 저장되므로 인터넷 연결은 필요).
 
 ### 기능
 
@@ -28,9 +28,10 @@ Claude Code로 만든 실습 산출물 모음입니다. **관심 자동차 대�
 
 ### 기술
 
-- 바닐라 JS · 의존성 0 · 외부 통신 없음 (웹폰트만 CDN)
-- 데이터는 브라우저 `localStorage`에 저장
-  (`wl.cars` / `wl.dealers` / `wl.visits` / `wl.services` / `wl.memo` / `wl.todos`)
+- 바닐라 JS · 빌드 없음 (웹폰트 · supabase-js 만 CDN)
+- 데이터는 **Supabase**에 저장
+  (테이블: `cars` / `dealers` / `visits` / `services` / `todos` / `memo`)
+- 화면을 먼저 갱신하고 서버에 반영하는 낙관적 저장. 실패 시 화면을 되돌리고 상단 배너로 알림
 - 모든 사용자 입력은 HTML 이스케이프 처리
 - 가격은 만원 단위로 입력받아 1억 이상이면 `1.45억`으로 압축 표기
 - 체크리스트는 날짜가 바뀌어도 자동 초기화하지 않음
@@ -83,7 +84,7 @@ Claude Code로 만든 실습 산출물 모음입니다. **관심 자동차 대�
 ```bash
 git clone https://github.com/<user>/claude-practice.git
 cd claude-practice
-# dashboard.html 을 브라우저로 열기만 하면 됩니다
+# index.html 을 브라우저로 열기만 하면 됩니다
 ```
 
 ## 라이선스
